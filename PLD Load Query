@@ -1,0 +1,7 @@
+LOAD DATA OVERWRITE `purplelab-sales.TENANT_PURPLELAB_SALES.MiQ_Reingold_PLD_04_08_2026` --dataset name you are loading to
+FROM FILES (
+  format = 'CSV',
+  uris = ['gs://megbucket/Reingold/PLD_04_08_2026/*.psv'], --file location you are stitching from
+  field_delimiter = '|',
+  skip_leading_rows = 1
+);
