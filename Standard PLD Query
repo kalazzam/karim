@@ -1,0 +1,32 @@
+SELECT
+  e.MediaName AS Advertiser_Name,
+  e.CampaignName AS Campaign_Name,
+  e.MediaName AS Media_Name,
+  e.CreativeName AS Creative_Name,
+  e.ExposureDateTime AS ActivityDateTime,
+
+  h.first AS First_Name,
+  h.middle AS Middle_Name,
+  h.last AS Last_Name,
+  e.DeviceType As Device,
+
+  b.npi AS NPI,
+  h.taxonomy_description AS Taxonomy,
+  h.address1 AS Address,
+  h.city AS City,
+  h.state AS State,
+
+  CASE WHEN UPPER(TRIM(e.EventType)) = 'CLICK' THEN 1 ELSE 0 END AS Click,
+  CASE WHEN UPPER(TRIM(e.EventType)) = 'IMPRESSION' THEN 1 ELSE 0 END AS Impression,
+  CASE WHEN UPPER(TRIM(e.EventType)) = 'CONVERSION' THEN 1 ELSE 0 END AS Conversion,
+
+  e.SiteDomain AS Site_Domain
+
+FROM `purplelab-sales.TENANT_PURPLELAB_SALES.miq_small_file` AS e --Exposure File
+
+LEFT JOIN `meritagedata.BRIDGES.DACHSHUND_HCP_BRIDGE_VIEW` AS b --LiveRamp NPI FBR Bridge
+  ON SAFE.FROM_HEX(e.Customer_Link) = b.HASED_CUSTOMER_ID
+
+LEFT JOIN `meritagedata.HCP_REFERENCE.HCP_OVERVIEW_V1` AS h --Append HCP / NPI information
+  ON b.npi = SAFE_CAST(REGEXP_REPLACE(h.npi, r'[^0-9]', '') AS INT64)
+
