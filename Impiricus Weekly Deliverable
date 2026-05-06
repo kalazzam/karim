@@ -1,0 +1,146 @@
+WITH params AS (
+  SELECT
+    DATE '2026-03-17' AS month_begin,
+    CURRENT_DATE() AS month_end,
+    DATE_SUB(DATE '2026-03-17', INTERVAL 15 MONTH) AS patient_count_begin
+),
+
+rhapsido_cg AS (
+  SELECT '00078148320' AS ndc UNION ALL
+  SELECT '00078148392' UNION ALL
+  SELECT '00078148393'
+),
+
+base_claims AS (
+  SELECT a.*
+  FROM `meritagedata.ADLM_PROD_OPEN_EXT.PHARMACY_CLEAR_CLAIM_FINAL` a
+  CROSS JOIN params p
+  INNER JOIN rhapsido_cg cg
+    ON REGEXP_REPLACE(CAST(a.ndc AS STRING), r'^0+', '') =
+       REGEXP_REPLACE(cg.ndc, r'^0+', '')
+  WHERE a.transaction_status_nm = 'Dispensed'
+    AND a.ndc <> '00000000000'
+    AND a.date_prescription_written_dd BETWEEN p.patient_count_begin AND p.month_end
+),
+
+new_patients AS (
+  SELECT
+    a.date_prescription_written_dd,
+    a.patient_id,
+    a.ndc,
+    a.rx_claim_nbr,
+    COUNT(b.rx_claim_nbr) AS overlap
+  FROM base_claims a
+  LEFT JOIN base_claims b
+    ON a.patient_id = b.patient_id
+   AND a.ndc = b.ndc
+   AND b.date_prescription_written_dd BETWEEN DATE_ADD(a.date_prescription_written_dd, INTERVAL -12 MONTH)
+                                          AND a.date_prescription_written_dd
+  CROSS JOIN params p
+  WHERE a.date_prescription_written_dd BETWEEN p.month_begin AND p.month_end
+  GROUP BY 1, 2, 3, 4
+  HAVING overlap > 1
+),
+
+volume_0 AS (
+  SELECT DISTINCT
+    prescriber_npi_nbr,
+    pharmacy_npi_nbr,
+    patient_id,
+    transaction_status_nm,
+    date_prescription_written_dd
+  FROM base_claims
+),
+
+volume_000 AS (
+  SELECT DISTINCT
+    prescriber_npi_nbr,
+    pharmacy_npi_nbr,
+    date_prescription_written_dd,
+    transaction_status_nm
+  FROM base_claims
+),
+
+volume_1 AS (
+  SELECT
+    a.prescriber_npi_nbr,
+    a.pharmacy_npi_nbr,
+    a.date_prescription_written_dd,
+    a.transaction_status_nm,
+    COUNT(DISTINCT b.patient_id) AS total_yearly_rolling_patients
+  FROM volume_000 a
+  LEFT JOIN volume_0 b
+    ON a.prescriber_npi_nbr = b.prescriber_npi_nbr
+   AND a.pharmacy_npi_nbr = b.pharmacy_npi_nbr
+   AND a.transaction_status_nm = b.transaction_status_nm
+   AND b.date_prescription_written_dd <= a.date_prescription_written_dd
+   AND b.date_prescription_written_dd > DATE_ADD(a.date_prescription_written_dd, INTERVAL -12 MONTH)
+  CROSS JOIN params p
+  WHERE a.date_prescription_written_dd BETWEEN p.month_begin AND p.month_end
+  GROUP BY 1, 2, 3, 4
+),
+
+daily_patients AS (
+  SELECT
+    prescriber_npi_nbr,
+    pharmacy_npi_nbr,
+    date_prescription_written_dd,
+    transaction_status_nm,
+    COUNT(DISTINCT patient_id) AS count_all_patients_in_day
+  FROM base_claims
+  CROSS JOIN params p
+  WHERE date_prescription_written_dd BETWEEN p.month_begin AND p.month_end
+  GROUP BY 1, 2, 3, 4
+)
+
+SELECT
+  a.prescriber_npi_nbr,
+  a.prescriber_npi_hcp_segment_desc,
+  a.pharmacy_npi_nbr,
+  a.pharmacy_npi_nm,
+  a.payer_plan_channel_nm,
+  a.payer_plan_subchannel_nm,
+  a.prescriber_npi_state_cd,
+  a.prescriber_npi_zip5_cd,
+  CASE
+    WHEN a.ndc_preferred_brand_nm = 'Non-Branded' THEN 'Generic'
+    ELSE 'Brand'
+  END AS brand_ind,
+  a.ndc,
+  a.ndc_desc,
+  a.ndc_generic_nm,
+  a.date_prescription_written_dd,
+  a.transaction_status_nm,
+  dp.count_all_patients_in_day,
+  v1.total_yearly_rolling_patients,
+  SUM(a.total_paid_amt) AS total_paid_amt,
+  COUNT(a.rx_claim_nbr) AS trx_prescriptions,
+  SUM(a.days_supply_val) AS total_days_supply,
+  COUNT(CASE WHEN a.fill_number_val = 0 THEN a.rx_claim_nbr END) AS initial_prescription,
+  COUNT(DISTINCT a.patient_id) AS patient_count,
+  COUNT(DISTINCT CASE WHEN a.fill_number_val = 0 THEN a.patient_id END) AS initial_patient_count,
+  COUNT(DISTINCT CASE WHEN np.patient_id IS NULL THEN a.patient_id END) AS new_patient_count,
+  COUNT(DISTINCT CASE WHEN np.patient_id IS NULL THEN a.rx_claim_nbr END) AS new_claim_count
+FROM base_claims a
+LEFT JOIN new_patients np
+  ON np.date_prescription_written_dd = a.date_prescription_written_dd
+ AND np.patient_id = a.patient_id
+ AND np.rx_claim_nbr = a.rx_claim_nbr
+ AND np.ndc = a.ndc
+LEFT JOIN daily_patients dp
+  ON a.prescriber_npi_nbr = dp.prescriber_npi_nbr
+ AND a.pharmacy_npi_nbr = dp.pharmacy_npi_nbr
+ AND a.date_prescription_written_dd = dp.date_prescription_written_dd
+ AND a.transaction_status_nm = dp.transaction_status_nm
+LEFT JOIN volume_1 v1
+  ON a.prescriber_npi_nbr = v1.prescriber_npi_nbr
+ AND a.pharmacy_npi_nbr = v1.pharmacy_npi_nbr
+ AND a.date_prescription_written_dd = v1.date_prescription_written_dd
+ AND a.transaction_status_nm = v1.transaction_status_nm
+CROSS JOIN params p
+WHERE a.date_prescription_written_dd BETWEEN p.month_begin AND p.month_end
+  AND a.prescriber_npi_nbr NOT IN (
+    SELECT DISTINCT npi_primary
+    FROM `meritagedata.ADLM_PROD_OPEN_EXT.HCO_MASTER_GOLD_VEND_PLUS`
+  )
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16;
